@@ -192,7 +192,7 @@ async function send(){
  'Conversation so far:\n'+(ctx||'(none)')+'\n\nLearner just said (may come from speech recognition, ignore punctuation/case issues): "'+text+'"\n\n'+
  'Return ONLY a JSON object with keys: correct (boolean, true if the sentence is fine), corrected (the improved natural version, same as input if fine), notes_ar (short Arabic explanation of each mistake with the rule, empty string if none), user_ar (Arabic translation of the corrected sentence), reply_en (your reply in simple English, 1-3 short sentences, ending with a question), reply_ar (Arabic translation of your reply).';
  try{
-  const r=await sample.json(prompt,{cache:false});
+  const ep=epoch;const r=await sample.json(prompt,{cache:false});if(ep!==epoch)return;
   wait.remove();
   const tag=el('div','tag '+(r.correct?'ok':'bad'),r.correct?'✓ جملتك سليمة':'✎ التصحيح');me.append(tag);
   if(!r.correct)me.append(el('div','fix',r.corrected));
@@ -568,6 +568,18 @@ function achPage(){
  page('المستويات والإنجازات',el('div','score','المستوى '+L),el('div','sub',TITLES[Math.min(L-1,TITLES.length-1)]+' · '+stats.xp+' نقطة'),bar,el('div','sub','باقي '+(hi-stats.xp)+' نقطة للمستوى التالي'),el('h2','ph','الشارات'),
   ...BADGES.map((b,i)=>el('div','badge'+(stats.bd.includes(i)?'':' lock'),'@'+b[0]+' '+b[1])));
 }
+
+// ===== New chat =====
+let epoch=0;const HINT=document.getElementById('hint').outerHTML;
+const nb=el('button','spk','@rotate-ccw جديدة');nb.id='newchat';nb.setAttribute('aria-label','محادثة جديدة');
+tp.parentElement.append(nb);
+function resetChat(){
+ epoch++;if(cur)stopListen();
+ try{speechSynthesis.cancel()}catch(e){}
+ history.length=0;roleCtx=null;endr.hidden=true;tp.value='';t.value='';busy=false;sheet.hidden=true;
+ log.innerHTML=HINT;st.textContent=idle;paint();scroll();
+}
+nb.onclick=resetChat;
 
 // ===== Home wiring =====
 const FEATS={pron,mist,wod,games:gamesMenu,role:rolePage,ach:achPage};
