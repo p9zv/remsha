@@ -1,8 +1,5 @@
-// رمشة: وسيط بين الصفحة وواجهة الذكاء الاصطناعي المجانية.
-// المفاتيح تُحفظ في متغيرات البيئة على Netlify ولا تظهر في الصفحة أبدًا.
-
-const LIMIT = Number(process.env.RATE_LIMIT || 40); // طلبات لكل زائر
-const WINDOW = 10 * 60 * 1000; // كل 10 دقائق
+const LIMIT = Number(process.env.RATE_LIMIT || 40);
+const WINDOW = 10 * 60 * 1000;
 const buckets = new Map();
 
 function limited(ip) {
@@ -17,6 +14,10 @@ function limited(ip) {
 const out = (o, status = 200) =>
   new Response(JSON.stringify(o), { status, headers: { "content-type": "application/json" } });
 
+const modelList = () =>
+  (process.env.GEMINI_MODELS || "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite")
+    .split(",").map((s) => s.trim()).filter(Boolean);
+
 async function gemini(model, prompt, image, json) {
   const parts = [{ text: prompt }];
   if (image) parts.unshift({ inline_data: { mime_type: image.type || "image/jpeg", data: image.data } });
@@ -25,13 +26,13 @@ async function gemini(model, prompt, image, json) {
     headers: { "x-goog-api-key": process.env.GEMINI_API_KEY, "content-type": "application/json" },
     body: JSON.stringify({
       contents: [{ role: "user", parts }],
-      generationConfig: { temperature: 0.7, ...(json ? { responseMimeType: "application/json" } : {}) },
+      generationConfig: json ? { responseMimeType: "application/json" } : {},
     }),
   });
-  if (!r.ok) throw { status: r.status };
+  if (!r.ok) throw { status: r.status, msg: (await r.text()).slice(0, 300) };
   const d = await r.json();
   const text = (d.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
-  if (!text) throw { status: 502 };
+  if (!text) throw { status: 502, msg: "empty response" };
   return text;
 }
 
@@ -54,7 +55,17 @@ async function groq(prompt, json) {
 }
 
 export default async (req, context) => {
-  if (req.method !== "POST") return out({ error: "method" }, 405);
+  if (req.method !== "POST") {
+    if (new URL(req.url).searchParams.get("test")) {
+      const res = [];
+      for (const m of modelList()) {
+        try { await gemini(m, "Say hi", null, false); res.push({ model: m, ok: true }); }
+        catch (e) { res.push({ model: m, status: e.status, msg: e.msg }); }
+      }
+      return out({ keySet: !!process.env.GEMINI_API_KEY, models: modelList(), res });
+    }
+    return out({ error: "method", keySet: !!process.env.GEMINI_API_KEY }, 405);
+  }
   const ip = context?.ip || req.headers.get("x-nf-client-connection-ip") || "unknown";
   if (limited(ip)) return out({ error: "rate_limited" }, 429);
 
@@ -67,9 +78,8 @@ export default async (req, context) => {
   const errs = [];
 
   if (process.env.GEMINI_API_KEY) {
-    const models = (process.env.GEMINI_MODELS || "gemini-2.5-flash,gemini-2.5-flash-lite").split(",");
-    for (const m of models) {
-      try { return out({ text: await gemini(m.trim(), prompt, image, json) }); }
+    for (const m of modelList()) {
+      try { return out({ text: await gemini(m, prompt, image, json) }); }
       catch (e) { errs.push(e.status); }
     }
   }
@@ -78,7 +88,7 @@ export default async (req, context) => {
     catch (e) { errs.push(e.status); }
   }
   const rl = errs.includes(429);
-  return out({ error: rl ? "rate_limited" : "unavailable" }, rl ? 429 : 502);
+  return out({ error: rl ? "rate_limited" : "unavailable", codes: errs }, rl ? 429 : 502);
 };
 
 export const config = { path: "/api/ai" };
