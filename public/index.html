@@ -156,7 +156,32 @@ const history=[];let sample=null,busy=false;
 function el(tag,cls,txt){const e=document.createElement(tag);if(cls)e.className=cls;if(txt!=null){if(cls==='en'||cls==='fix')words(e,txt);else lab(e,txt)}return e}
 function words(e,txt){txt.split(/(\s+)/).forEach(p=>{const m=p.match(/^([^A-Za-z]*)([A-Za-z][A-Za-z'’-]*)([\s\S]*)$/);if(!m){e.append(p);return}if(m[1])e.append(m[1]);const s=document.createElement('span');s.className='w';s.textContent=m[2];s.onclick=()=>lookup(m[2],txt);e.append(s);if(m[3])e.append(m[3])})}
 function scroll(){log.scrollTop=log.scrollHeight}
-function speak(s){try{speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(s);u.lang='en-US';u.rate=.95;speechSynthesis.speak(u)}catch(e){}}
+const GV=['Sulafat','Achird','Charon','Kore'];
+let voiceName='g:Sulafat',rate=.95;try{const sv=localStorage.getItem('voice');if(sv!==null)voiceName=sv;rate=+localStorage.getItem('rate')||.95}catch(e){}
+if(voiceName.startsWith('g:')&&!GV.includes(voiceName.slice(2)))voiceName='g:Sulafat';
+try{speechSynthesis.getVoices()}catch(e){}
+const ACC={'en-US':'أمريكي','en-GB':'بريطاني','en-AU':'أسترالي','en-IN':'هندي','en-IE':'أيرلندي','en-ZA':'جنوب أفريقي','en-CA':'كندي','en-NZ':'نيوزيلندي','en-SG':'سنغافوري'};
+function enVoices(){try{return speechSynthesis.getVoices().filter(v=>/^en/i.test(v.lang)).sort((a,b)=>a.lang.localeCompare(b.lang)||a.name.localeCompare(b.name))}catch(e){return[]}}
+// أصوات طبيعية (Gemini TTS عبر /api/tts) مع الرجوع لصوت الجهاز عند الفشل
+const AC2=window.AudioContext||window.webkitAudioContext;
+let actx=null,asrc=null,ttsFail=0;const tcache=new Map();
+function unlockAudio(){try{if(!actx&&AC2)actx=new AC2();if(actx&&actx.state==='suspended')actx.resume()}catch(e){}}
+['pointerdown','touchend','click','keydown'].forEach(ev=>document.addEventListener(ev,unlockAudio,{passive:true}));
+function stopAudio(){try{asrc&&asrc.stop()}catch(e){}asrc=null}
+async function gSpeak(s,voice){
+ unlockAudio();
+ const key=voice+'|'+s;let b64=tcache.get(key);
+ if(!b64){const r=await fetch('/api/tts',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text:s,voice})});if(!r.ok)throw 0;b64=(await r.json()).audio;if(!b64)throw 0;tcache.set(key,b64)}
+ const bin=atob(b64),n=bin.length>>1,buf=actx.createBuffer(1,n,24000),ch=buf.getChannelData(0);
+ for(let i=0;i<n;i++){let v=bin.charCodeAt(2*i)|(bin.charCodeAt(2*i+1)<<8);if(v>=32768)v-=65536;ch[i]=v/32768}
+ stopAudio();const so=actx.createBufferSource();so.buffer=buf;so.playbackRate.value=Math.min(1.25,Math.max(.7,rate/.95));so.connect(actx.destination);so.start();asrc=so;
+}
+function browserSpeak(s){try{const u=new SpeechSynthesisUtterance(s);const v=voiceName.startsWith('g:')?null:enVoices().find(x=>x.name===voiceName);if(v){u.voice=v;u.lang=v.lang}else u.lang='en-US';u.rate=rate;speechSynthesis.speak(u)}catch(e){}}
+function speak(s){
+ try{speechSynthesis.cancel()}catch(e){}stopAudio();
+ if(voiceName.startsWith('g:')){gSpeak(s,voiceName.slice(2)).catch(()=>{if(++ttsFail===1)toast('تعذّر الصوت الطبيعي الآن، استُخدم صوت الجهاز');browserSpeak(s)});return}
+ browserSpeak(s);
+}
 // ===== AI via Netlify Function (/api/ai) =====
 async function aiCall(prompt,opts={}){
  let image=null;
@@ -349,7 +374,7 @@ function finish(){if(!cur)return;const c=cur;cur=null;c.state(false);c.done((c.t
 function stopListen(){if(!cur)return;if(cur.mode==='dict'&&dict)dict.stop();else if(rec)rec.stop()}
 function startListen(h){
  if(cur){stopListen();return}
- try{speechSynthesis.cancel()}catch(e){}
+ try{speechSynthesis.cancel()}catch(e){}stopAudio();
  cur=Object.assign({txt:'',base:'',mode:''},h);
  const useSR=()=>{
   if(!SR){const c=cur;cur=null;c&&c.state(false);st.textContent='المتصفح لا يدعم الصوت، اكتب أو استخدم Chrome';return}
@@ -575,11 +600,28 @@ const nb=el('button','spk','@rotate-ccw جديدة');nb.id='newchat';nb.setAttri
 tp.parentElement.append(nb);
 function resetChat(){
  epoch++;if(cur)stopListen();
- try{speechSynthesis.cancel()}catch(e){}
+ try{speechSynthesis.cancel()}catch(e){}stopAudio();
  history.length=0;roleCtx=null;endr.hidden=true;tp.value='';t.value='';busy=false;sheet.hidden=true;
  log.innerHTML=HINT;st.textContent=idle;paint();scroll();
 }
 nb.onclick=resetChat;
+
+// ===== Voice picker =====
+const VOICES=[['Sulafat','دافئ ومريح'],['Achird','ودود وواضح'],['Charon','هادئ ومعلوماتي'],['Kore','ثابت وواضح']];
+function voicePage(){
+ const n=[el('div','hw','@volume-2 اختر الصوت')];
+ const sl=el('div','sub','سرعة النطق: '+rate.toFixed(2)),rg=document.createElement('input');
+ rg.type='range';rg.min='.6';rg.max='1.3';rg.step='.05';rg.value=rate;rg.style.width='100%';
+ rg.oninput=()=>{rate=+rg.value;sl.textContent='سرعة النطق: '+rate.toFixed(2);try{localStorage.setItem('rate',rate)}catch(e){}};
+ rg.onchange=()=>speak('This is how fast I speak.');
+ n.push(sl,rg);
+ const mk=(name,txt)=>{const b=el('button','opt'+(voiceName===name?' ok':''),txt);b.dataset.v=name;
+  b.onclick=()=>{voiceName=name;try{localStorage.setItem('voice',name)}catch(e){}sheet.querySelectorAll('.opt').forEach(x=>x.classList.toggle('ok',x.dataset.v===name));speak('Hello! I am your English partner. Let us practice together.')};return b};
+ VOICES.forEach(([g,d])=>n.push(mk('g:'+g,g+' · '+d)));
+ n.push(mk('','صوت الجهاز (احتياطي)'));
+ show(...n);
+}
+const vb=el('button','spk','@volume-2 الصوت');vb.id='voicebtn';tp.parentElement.append(vb);vb.onclick=voicePage;
 
 // ===== Home wiring =====
 const FEATS={pron,mist,wod,games:gamesMenu,role:rolePage,ach:achPage};
